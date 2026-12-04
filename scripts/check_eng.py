@@ -205,6 +205,10 @@ def main():
     else:
         print("\n".join(report))
 
+    Path("english-review.md").write_text(
+         "\n".join(report) + "\n",
+         encoding="utf-8",
+    )
 
 if __name__ == "__main__":
     main()
