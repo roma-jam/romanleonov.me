@@ -1,0 +1,120 @@
+
+name: Publish English review
+
+on:
+  workflow_run:
+    workflows:
+      - Grammar proofreading [ENG]
+    types:
+      - completed
+
+permissions:
+  actions: read
+  pull-requests: read
+  issues: write
+
+jobs:
+  publish:
+    name: Post proofreading comment
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download proofreading report
+        uses: actions/download-artifact@v4
+        with:
+          name: english-proofreading-report
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: proofreading-artifact
+
+      - name: Publish comment
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require('node:fs');
+
+            const prText = fs.readFileSync(
+              'proofreading-artifact/pr-number.txt',
+              'utf8'
+            ).trim();
+
+            if (!/^[1-9]\d{0,7}$/.test(prText)) {
+              throw new Error('Invalid PR number');
+            }
+
+            const issue_number = Number(prText);
+
+            const reportPath =
+              'proofreading-artifact/english-review.md';
+
+            if (fs.statSync(reportPath).size > 40000) {
+              throw new Error('Report is too large');
+            }
+
+            const report = fs.readFileSync(
+              reportPath,
+              'utf8'
+            );
+
+            if (!report.startsWith('# English proofreading')) {
+              throw new Error('Unexpected report format');
+            }
+
+            const { owner, repo } = context.repo;
+            const run = context.payload.workflow_run;
+
+            // Verify that the artifact belongs to this PR.
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: issue_number,
+            });
+
+            if (
+              pr.state !== 'open' ||
+              pr.head.repo?.full_name !== `${owner}/${repo}` ||
+              pr.head.sha !== run.head_sha
+            ) {
+              core.info('Skipping closed, stale or unexpected PR');
+              return;
+            }
+
+            const marker = '<!-- english-proofreading -->';
+            const body = `${marker}\n${report}`;
+
+            const comments = await github.paginate(
+              github.rest.issues.listComments,
+              {
+                owner,
+                repo,
+                issue_number,
+                per_page: 100,
+              }
+            );
+
+            const previous = comments.find(
+              comment =>
+                comment.user?.login === 'github-actions[bot]' &&
+                comment.body?.includes(marker)
+            );
+
+            if (previous) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: previous.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
